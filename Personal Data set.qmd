@@ -1,0 +1,204 @@
+---
+title: "Personal data set analysis"
+format: html
+editor: visual
+---
+
+```{r}
+library(tidyverse)
+library(ggplot2)
+library(readxl)
+SubT <- read_excel(
+  file.choose(),
+  sheet = "Annual Total",
+  skip = 1
+)
+NYCTbusT <- read_excel(
+  file.choose(),
+  sheet = "Annual Total",
+  skip = 1
+)
+
+mtabusT <- read_excel(
+  file.choose(),
+  sheet = "Total",
+  skip = 1
+)
+```
+
+```{r}
+
+ridership_years <- bind_rows(
+
+SubT %>%
+  filter(`Station (alphabetical by borough)` == "System Total") %>%
+  select('2019' = '2019', '2020' = '2020',
+         '2021' = '2021', '2022' = '2022',
+         '2023' = '2023', '2024' = '2024',
+         '2025' = '2025') %>%
+    mutate(Transit = "Subway"),
+
+  NYCTbusT %>%
+    filter(Route == "Grand Total") %>%
+    select('2019', '2020', '2021', '2022',
+           '2023', '2024', '2025') %>%
+    mutate(Transit = "NYCT Bus"),
+
+  mtabusT %>%
+    filter(Route == "Grand Total") %>%
+    select('2019', '2020', '2021', '2022',
+           '2023', '2024', '2025') %>%
+    mutate(Transit = "MTA Bus")
+  
+  ) %>%
+  pivot_longer(
+    cols = '2019':'2025',
+    names_to = "Year",
+    values_to = "Ridership"
+)
+```
+
+```{r}
+ggplot(ridership_years,
+       aes(x = Year, y = Ridership, fill = Transit)) +
+  geom_col(position = "dodge")
+
+
+```
+
+The general idea of this investigation was to examine changes in ridership on NYC trains and buses. This first visualization turns the summary at the end of the dataset into a visualization. This was achievable with a simple bar chart. With this, we see a massive drop from 2019 to 2020. This is because of the pandemic, and after that we see some of the categories recover while we see others stay the same.
+
+AI use: For this, I knew I wanted to make a bar chart of totals, but I was struggling to access the totals/annual totals, so I asked ChatGPT: Use the code from these three data sheets along with this bar chart code to properly display total ridership vs. year. This got me the bind row code.
+
+```{r}
+ridership_changes <- ridership_years %>%
+  mutate(Year = as.numeric(Year)) %>%
+  arrange(Transit, Year) %>%
+  group_by(Transit) %>%
+  mutate(
+    Percent_Change = (Ridership / lag(Ridership) - 1) * 100
+  ) %>%
+  ungroup()
+peer_comparison <- ridership_changes %>%
+  select(Year, Transit, Percent_Change) %>%
+  pivot_wider(
+    names_from = Transit,
+    values_from = Percent_Change
+  ) %>%
+  mutate(
+    Subway_Gap = Subway - (`NYCT Bus` + `MTA Bus`) / 2,
+    NYCT_Bus_Gap = `NYCT Bus` - (Subway + `MTA Bus`) / 2,
+    MTA_Bus_Gap = `MTA Bus` - (Subway + `NYCT Bus`) / 2
+  )
+peer_comparison %>%
+  select(Year, Subway_Gap, NYCT_Bus_Gap, MTA_Bus_Gap) %>%
+  pivot_longer(
+    cols = -Year,
+    names_to = "Transit",
+    values_to = "Peer_Difference"
+  ) %>%
+  ggplot(aes(x = factor(Year),
+             y = Peer_Difference,
+             fill = Transit)) +
+  
+  geom_col(position = "dodge") +
+  
+  geom_hline(yintercept = 0,) +
+  
+  labs(
+    title = "Ridership Precent to Peers",
+    subtitle = "Difference in percentage points from the other two systems' average",
+    x = "Year",
+    y = "Difference in Percentage Points",
+    fill = "Transit System"
+  )
+```
+
+For this visualization, the goal was to show a relative difference between the three data sets using each other as references. With this, we see that, relative to the rest of the graph, the subway has a very large decrease in 2020, while we already know they all decreased; the bus services decreased relatively less. After the decrease, the subway had more growth than the other two buses for the rest of the time frame, with the MTA being close to the neutral point. NYCT had relatively less growth after 2020 than the others. This means it was either that it stayed relatively stable from 2020 to the present or it didn't recover as much after the pandemic. With the previous visualization, I am concluding that the second is true.
+
+AI prompt: Using the data sheet provided, help me create the proper code to make a percent change chart. Compare each data sheet to the others, with 2019 as the start year. Make sure there is a distinct mid-line and a key similar to this "key from past visualization".
+
+```{r}
+subway_borough <- SubT %>%
+  filter(
+    Boro %in% c("Bx", "B", "M", "Q"),
+    !is.na(`2025`),
+    `2025` > 0
+  ) %>%
+  mutate(
+    Borough = recode(
+      Boro,
+      "Bx" = "Bronx",
+      "B" = "Brooklyn",
+      "M" = "Manhattan",
+      "Q" = "Queens"
+    ),
+    Ridership = `2025`
+  )
+subway_model <- lm(
+  log10(Ridership) ~ Borough,
+  data = subway_borough
+)
+
+summary(subway_model)
+subway_anova <- aov(
+  log10(Ridership) ~ Borough,
+  data = subway_borough
+)
+
+summary(subway_anova)
+
+TukeyHSD(subway_anova)
+```
+
+```{r}
+bus_borough <- NYCTbusT %>%
+  mutate(
+    Borough = case_when(
+      str_detect(Route, "^Bx[0-9]") ~ "Bronx",
+      str_detect(Route, "^B[0-9]") ~ "Brooklyn",
+      str_detect(Route, "^M[0-9]") ~ "Manhattan",
+      str_detect(Route, "^Q[0-9]") ~ "Queens",
+      str_detect(Route, "^S[0-9]") ~ "Staten Island",
+      TRUE ~ NA_character_
+    ),
+    Ridership = `2025`
+  ) %>%
+  filter(
+    !is.na(Borough),
+    !is.na(Ridership),
+    Ridership > 0
+  )
+bus_model <- lm(
+  log10(Ridership) ~ Borough,
+  data = bus_borough
+)
+
+summary(bus_model)
+bus_anova <- aov(
+  log10(Ridership) ~ Borough,
+  data = bus_borough
+)
+
+summary(bus_anova)
+
+TukeyHSD(bus_anova)
+```
+
+For this the goal was to run. linear regression to just look at boroughs and determine if there is significance between borough and ridership. For this I only had concrete borough data from the Subway and NYCT bus data sheets. With the r2 numbers and the second test set the data shows that for the subway in 2025 there is a statistically significant difference in ridership for all Manhattan lines when compared to all other boroughs with data.
+
+(ask Deford about r2)
+
+The NYCT bus data only showed a similar result with the relation between Staten Island and all other boroughs being significant.
+
+Ai: My linear regression model "
+
+{r} subway_borough \<- SubT %\>%
+
+filter((Borough ="Bronx", "Brooklyn", "Manhattan", "Queens" ), Ridership = `2025` )
+
+subway_model \<- lm( (Ridership) \~ Borough, data = subway_borough )
+
+summary(subway_model)" is not working can you help me figure out the code that will help me create a proper linear regression using the data sets Subway tables "annual total" and NYCT bus tables "annual total" to show how much the boroughs effect ridership. Create two separate tests.
+
+second prompt: can you help me create a test to show that the answers are statistically significant.
